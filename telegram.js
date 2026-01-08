@@ -1,5 +1,4 @@
-[file name]: telegram-bot.js
-[file content begin]
+
 const TelegramBot = require('node-telegram-bot-api');
 const fs = require('fs');
 const path = require('path');
@@ -447,4 +446,3 @@ class TelegramAdminBot {
 }
 
 module.exports = TelegramAdminBot;
-[file content end]

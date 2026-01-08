@@ -1,448 +1,450 @@
+/**
+ * ALASTORXD- A WhatsApp Bot
+ * Copyright (c) 2024 Professor
+ * 
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the MIT License.
+ * 
+ * Credits:
+ * - Baileys Library by @adiwajshing
+ * - Pair Code implementation inspired by TechGod143 & DGXEON
+ */
+require('./settings')
+const { Boom } = require('@hapi/boom')
+const fs = require('fs')
+const chalk = require('chalk')
+const FileType = require('file-type')
+const path = require('path')
+const axios = require('axios')
+const { handleMessages, handleGroupParticipantUpdate, handleStatus } = require('./main');
+const PhoneNumber = require('awesome-phonenumber')
+const { imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('./lib/exif')
+const { smsg, isUrl, generateMessageTag, getBuffer, getSizeMedia, fetch, await, sleep, reSize } = require('./lib/myfunc')
+const {
+    default: makeWASocket,
+    useMultiFileAuthState,
+    DisconnectReason,
+    fetchLatestBaileysVersion,
+    generateForwardMessageContent,
+    prepareWAMessageMedia,
+    generateWAMessageFromContent,
+    generateMessageID,
+    downloadContentFromMessage,
+    jidDecode,
+    proto,
+    jidNormalizedUser,
+    makeCacheableSignalKeyStore,
+    delay
+} = require("@whiskeysockets/baileys")
+const NodeCache = require("node-cache")
+// Using a lightweight persisted store instead of makeInMemoryStore (compat across versions)
+const pino = require("pino")
+const readline = require("readline")
+const { parsePhoneNumber } = require("libphonenumber-js")
+const { PHONENUMBER_MCC } = require('@whiskeysockets/baileys/lib/Utils/generics')
+const { rmSync, existsSync } = require('fs')
+const { join } = require('path')
 
-const TelegramBot = require('node-telegram-bot-api');
-const fs = require('fs');
-const path = require('path');
-const settings = require('./settings');
+// Import lightweight store
+const store = require('./lib/lightweight_store')
 
-class TelegramAdminBot {
-    constructor() {
-        // Get config from settings.js
-        this.telegramConfig = settings.telegram;
-        this.token = this.telegramConfig.token;
-        this.adminIds = this.telegramConfig.adminIds || [];
-        
-        if (!this.token || this.token === 'YOUR_TELEGRAM_BOT_TOKEN') {
-            console.log('╭━━━━━━━━━━━━━━━━━━┈⊷');
-            console.log('┃✮│➣ ERROR: TELEGRAM TOKEN NOT SET');
-            console.log('╰━━━━━━━━━━━━━━━━━━┈⊷');
-            console.log('Please set TELEGRAM_TOKEN in .env file or update settings.js');
-            console.log('Get token from @BotFather on Telegram');
-            return;
-        }
-        
-        this.bot = new TelegramBot(this.token, { polling: true });
-        
-        this.usersFile = './data/telegram-users.json';
-        this.sessionsFile = './data/sessions.json';
-        this.bannedFile = './data/banned-users.json';
-        
-        this.loadData();
-        this.setupCommands();
-        
-        console.log('╭━━━━━━━━━━━━━━━━━━┈⊷');
-        console.log(`┃✮│➣ TELEGRAM BOT STARTED`);
-        console.log(`┃✮│➣ Bot: ${this.telegramConfig.botUsername}`);
-        console.log(`┃✮│➣ Admins: ${this.adminIds.length}`);
-        console.log('╰━━━━━━━━━━━━━━━━━━┈⊷');
+// Initialize store
+store.readFromFile()
+const settings = require('./settings')
+setInterval(() => store.writeToFile(), settings.storeWriteInterval || 10000)
+
+// Memory optimization - Force garbage collection if available
+setInterval(() => {
+    if (global.gc) {
+        global.gc()
+        console.log('🧹 Garbage collection completed')
     }
-    
-    loadData() {
-        // Create data directory if doesn't exist
-        if (!fs.existsSync('./data')) {
-            fs.mkdirSync('./data', { recursive: true });
-        }
-        
-        // Load users data
-        if (!fs.existsSync(this.usersFile)) {
-            fs.writeFileSync(this.usersFile, JSON.stringify({ users: [] }, null, 2));
-        }
-        if (!fs.existsSync(this.sessionsFile)) {
-            fs.writeFileSync(this.sessionsFile, JSON.stringify({ sessions: {} }, null, 2));
-        }
-        if (!fs.existsSync(this.bannedFile)) {
-            fs.writeFileSync(this.bannedFile, JSON.stringify({ banned: [] }, null, 2));
-        }
+}, 60_000) // every 1 minute
+
+// Memory monitoring - Restart if RAM gets too high
+setInterval(() => {
+    const used = process.memoryUsage().rss / 1024 / 1024
+    if (used > 400) {
+        console.log('⚠️ RAM too high (>400MB), restarting bot...')
+        process.exit(1) // Panel will auto-restart
     }
-    
-    isAdmin(userId) {
-        return this.adminIds.includes(userId.toString());
-    }
-    
-    formatMessage(text, title = 'ALASTOR-XD') {
-        return `╭––『 ${title} 』
-┆❏ ${text}
-╰–––––––––––––––༓
-╭━━━━━━━━━━━━━━━━━━┈⊷
-┃✮│➣ *SYSTEM MESSAGE*
-╰━━━━━━━━━━━━━━━━━━┈⊷`;
-    }
-    
-    setupCommands() {
-        // ==================== /pair command ====================
-        this.bot.onText(/\/pair(?:\s+(\d+))?/, async (msg, match) => {
-            const chatId = msg.chat.id;
-            const userId = msg.from.id;
-            const phoneNumber = match[1];
-            
-            if (!phoneNumber) {
-                const helpText = this.formatMessage(
-                    '*Usage:* /pair [phone-number]\n\n' +
-                    '*Example:* /pair 2347030626048\n\n' +
-                    'Enter WhatsApp number without + symbol\n' +
-                    'CountryCode + Number only',
-                    'Pair Command'
-                );
-                return this.bot.sendMessage(chatId, helpText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            // Validate phone number
-            if (!/^\d{10,15}$/.test(phoneNumber)) {
-                const errorText = this.formatMessage(
-                    `*Invalid Number:* ${phoneNumber}\n\n` +
-                    '*Valid Format:* 10-15 digits\n' +
-                    'No spaces or symbols\n\n' +
-                    '*Examples:*\n' +
-                    '• Nigeria: 2347030626048\n' +
-                    '• India: 919876543210\n' +
-                    '• US: 15551234567',
-                    'Invalid Number'
-                );
-                return this.bot.sendMessage(chatId, errorText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            // Check if already paired
-            const sessionData = JSON.parse(fs.readFileSync(this.sessionsFile));
-            if (sessionData.sessions[phoneNumber]) {
-                const existingText = this.formatMessage(
-                    `*Number Already Paired*\n\n` +
-                    `*Phone:* ${phoneNumber}\n` +
-                    `*Paired:* ${sessionData.sessions[phoneNumber].generated}\n\n` +
-                    'Use /delpair to remove existing session first.',
-                    'Already Paired'
-                );
-                return this.bot.sendMessage(chatId, existingText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            // Generate pairing code (6 digits)
-            const pairingCode = Math.floor(100000 + Math.random() * 900000);
-            const formattedCode = pairingCode.toString().match(/.{1,3}/g)?.join('-') || pairingCode;
-            
-            // Save session
-            sessionData.sessions[phoneNumber] = {
-                code: pairingCode.toString(),
-                formattedCode: formattedCode,
-                generated: new Date().toISOString(),
-                telegramUser: userId,
-                username: msg.from.username || 'Unknown',
-                expires: Date.now() + 5 * 60 * 1000 // 5 minutes
-            };
-            fs.writeFileSync(this.sessionsFile, JSON.stringify(sessionData, null, 2));
-            
-            // Add user to users list
-            const usersData = JSON.parse(fs.readFileSync(this.usersFile));
-            if (!usersData.users.some(u => u.id === userId)) {
-                usersData.users.push({
-                    id: userId,
-                    username: msg.from.username || 'Unknown',
-                    first_name: msg.from.first_name || '',
-                    last_name: msg.from.last_name || '',
-                    phone: phoneNumber,
-                    joined: new Date().toISOString()
-                });
-                fs.writeFileSync(this.usersFile, JSON.stringify(usersData, null, 2));
-            }
-            
-            const successText = this.formatMessage(
-                `*Pairing Code Generated*\n\n` +
-                `*Phone Number:* ${phoneNumber}\n` +
-                `*Pairing Code:* ${formattedCode}\n\n` +
-                `*Instructions:*\n` +
-                `1. Open WhatsApp\n` +
-                `2. Go to Settings > Linked Devices\n` +
-                `3. Tap "Link a Device"\n` +
-                `4. Enter code: ${formattedCode}\n\n` +
-                `*Note:* Code expires in 5 minutes`,
-                'Pairing Successful'
-            );
-            
-            await this.bot.sendMessage(chatId, successText, { 
-                parse_mode: 'Markdown' 
-            });
-        });
-        
-        // ==================== /delpair command ====================
-        this.bot.onText(/\/delpair(?:\s+(\d+))?/, async (msg, match) => {
-            const chatId = msg.chat.id;
-            const phoneNumber = match[1];
-            
-            if (!phoneNumber) {
-                const helpText = this.formatMessage(
-                    '*Usage:* /delpair [phone-number]\n\n' +
-                    '*Example:* /delpair 2347030626048\n\n' +
-                    'Deletes session for specified number',
-                    'Delete Pair'
-                );
-                return this.bot.sendMessage(chatId, helpText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            const sessionData = JSON.parse(fs.readFileSync(this.sessionsFile));
-            
-            if (sessionData.sessions[phoneNumber]) {
-                delete sessionData.sessions[phoneNumber];
-                fs.writeFileSync(this.sessionsFile, JSON.stringify(sessionData, null, 2));
-                
-                const successText = this.formatMessage(
-                    `*Session Deleted*\n\n` +
-                    `*Phone Number:* ${phoneNumber}\n\n` +
-                    `All pairing data removed from system.`,
-                    'Session Deleted'
-                );
-                return this.bot.sendMessage(chatId, successText, { 
-                    parse_mode: 'Markdown' 
-                });
-            } else {
-                const errorText = this.formatMessage(
-                    `*No Session Found*\n\n` +
-                    `*Phone Number:* ${phoneNumber}\n\n` +
-                    `This number is not paired or already deleted.`,
-                    'No Session Found'
-                );
-                return this.bot.sendMessage(chatId, errorText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-        });
-        
-        // ==================== /ban command (ADMIN ONLY) ====================
-        this.bot.onText(/\/ban(?:\s+(\d+))?/, async (msg, match) => {
-            const chatId = msg.chat.id;
-            const userId = msg.from.id;
-            const targetUserId = match[1];
-            
-            // Check if user is admin
-            if (!this.isAdmin(userId)) {
-                const errorText = this.formatMessage(
-                    '*Access Denied*\n\n' +
-                    'This command is for administrators only.',
-                    'Admin Command'
-                );
-                return this.bot.sendMessage(chatId, errorText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            if (!targetUserId) {
-                const helpText = this.formatMessage(
-                    '*Admin Command:* /ban [user-id]\n\n' +
-                    '*Example:* /ban 123456789\n\n' +
-                    'Bans a user from using the bot',
-                    'Ban Command'
-                );
-                return this.bot.sendMessage(chatId, helpText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            const bannedData = JSON.parse(fs.readFileSync(this.bannedFile));
-            
-            if (!bannedData.banned.includes(targetUserId)) {
-                bannedData.banned.push(targetUserId);
-                fs.writeFileSync(this.bannedFile, JSON.stringify(bannedData, null, 2));
-                
-                const successText = this.formatMessage(
-                    `*User Banned Successfully*\n\n` +
-                    `*User ID:* ${targetUserId}\n` +
-                    `*Banned by:* ${userId}\n` +
-                    `*Time:* ${new Date().toLocaleString()}`,
-                    'User Banned'
-                );
-                return this.bot.sendMessage(chatId, successText, { 
-                    parse_mode: 'Markdown' 
-                });
-            } else {
-                const errorText = this.formatMessage(
-                    `*User Already Banned*\n\n` +
-                    `*User ID:* ${targetUserId}\n` +
-                    `*Status:* Already in banned list`,
-                    'Already Banned'
-                );
-                return this.bot.sendMessage(chatId, errorText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-        });
-        
-        // ==================== /checkusersc command (ADMIN ONLY) ====================
-        this.bot.onText(/\/checkusersc/, async (msg) => {
-            const chatId = msg.chat.id;
-            const userId = msg.from.id;
-            
-            // Check if user is admin
-            if (!this.isAdmin(userId)) {
-                const errorText = this.formatMessage(
-                    '*Access Denied*\n\n' +
-                    'This command is for administrators only.',
-                    'Admin Command'
-                );
-                return this.bot.sendMessage(chatId, errorText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            const usersData = JSON.parse(fs.readFileSync(this.usersFile));
-            const sessionsData = JSON.parse(fs.readFileSync(this.sessionsFile));
-            const bannedData = JSON.parse(fs.readFileSync(this.bannedFile));
-            
-            const totalUsers = usersData.users.length;
-            const activeSessions = Object.keys(sessionsData.sessions).length;
-            const bannedUsers = bannedData.banned.length;
-            
-            const statsText = this.formatMessage(
-                `*Bot Statistics*\n\n` +
-                `*Total Users:* ${totalUsers}\n` +
-                `*Active Sessions:* ${activeSessions}\n` +
-                `*Banned Users:* ${bannedUsers}\n\n` +
-                `*Recent Users (Last 5):*\n` +
-                `${usersData.users.slice(-5).map((u, i) => 
-                    `${i+1}. ${u.username} (${u.phone})`
-                ).join('\n')}`,
-                'User Statistics'
-            );
-            
-            await this.bot.sendMessage(chatId, statsText, { 
-                parse_mode: 'Markdown' 
-            });
-        });
-        
-        // ==================== /broadcast command (ADMIN ONLY) ====================
-        this.bot.onText(/\/broadcast(.+)?/, async (msg, match) => {
-            const chatId = msg.chat.id;
-            const userId = msg.from.id;
-            const message = match[1] ? match[1].trim() : '';
-            
-            // Check if user is admin
-            if (!this.isAdmin(userId)) {
-                const errorText = this.formatMessage(
-                    '*Access Denied*\n\n' +
-                    'This command is for administrators only.',
-                    'Admin Command'
-                );
-                return this.bot.sendMessage(chatId, errorText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            if (!message) {
-                const helpText = this.formatMessage(
-                    '*Admin Command:* /broadcast [message]\n\n' +
-                    '*Example:* /broadcast Bot update coming soon\n\n' +
-                    'Sends message to all registered users',
-                    'Broadcast Command'
-                );
-                return this.bot.sendMessage(chatId, helpText, { 
-                    parse_mode: 'Markdown' 
-                });
-            }
-            
-            const usersData = JSON.parse(fs.readFileSync(this.usersFile));
-            const broadcastText = this.formatMessage(
-                `*BROADCAST MESSAGE*\n\n` +
-                `${message}\n\n` +
-                `*From:* Admin\n` +
-                `*Time:* ${new Date().toLocaleString()}`,
-                'Announcement'
-            );
-            
-            let sent = 0;
-            let failed = 0;
-            
-            // Send to all users
-            for (const user of usersData.users) {
-                try {
-                    await this.bot.sendMessage(user.id, broadcastText, { 
-                        parse_mode: 'Markdown' 
-                    });
-                    sent++;
-                    await new Promise(resolve => setTimeout(resolve, 50)); // Delay to avoid rate limit
-                } catch (error) {
-                    failed++;
-                }
-            }
-            
-            const resultText = this.formatMessage(
-                `*Broadcast Completed*\n\n` +
-                `*Message:* ${message.substring(0, 50)}${message.length > 50 ? '...' : ''}\n` +
-                `*Sent to:* ${sent} users\n` +
-                `*Failed:* ${failed} users\n` +
-                `*Total Users:* ${usersData.users.length}`,
-                'Broadcast Report'
-            );
-            
-            await this.bot.sendMessage(chatId, resultText, { 
-                parse_mode: 'Markdown' 
-            });
-        });
-        
-        // ==================== /start command ====================
-        this.bot.onText(/\/start/, (msg) => {
-            const chatId = msg.chat.id;
-            const userId = msg.from.id;
-            const isAdmin = this.isAdmin(userId);
-            
-            let helpText = this.formatMessage(
-                `*Welcome to ALASTOR-XD Pairing Bot*\n\n` +
-                `*Available Commands:*\n` +
-                `/pair [number] - Generate WhatsApp pairing code\n` +
-                `/delpair [number] - Delete session for number\n\n` +
-                `${isAdmin ? '*Admin Commands:*\n' +
-                `/ban [user-id] - Ban a user\n` +
-                `/checkusersc - Check user statistics\n` +
-                `/broadcast [msg] - Broadcast to all users\n\n` : ''}` +
-                `*Format:*\n` +
-                `• Number: 2347030626048 (without +)\n` +
-                `• Country code + phone number`,
-                'Help Menu'
-            );
-            
-            this.bot.sendMessage(chatId, helpText, { 
-                parse_mode: 'Markdown' 
-            });
-        });
-        
-        // ==================== /help command ====================
-        this.bot.onText(/\/help/, (msg) => {
-            const chatId = msg.chat.id;
-            const userId = msg.from.id;
-            const isAdmin = this.isAdmin(userId);
-            
-            let helpText = this.formatMessage(
-                `*Available Commands:*\n\n` +
-                `*/pair [number]*\n` +
-                `Generate WhatsApp pairing code\n\n` +
-                `*/delpair [number]*\n` +
-                `Delete session for number\n\n` +
-                `${isAdmin ? `*/ban [user-id]*\n` +
-                `Ban a user (Admin only)\n\n` +
-                `*/checkusersc*\n` +
-                `Check user statistics (Admin only)\n\n` +
-                `*/broadcast [msg]*\n` +
-                `Broadcast to all users (Admin only)\n\n` : ''}` +
-                `*Example:*\n` +
-                `/pair 2347030626048`,
-                'Command List'
-            );
-            
-            this.bot.sendMessage(chatId, helpText, { 
-                parse_mode: 'Markdown' 
-            });
-        });
-        
-        // Error handling
-        this.bot.on('polling_error', (error) => {
-            console.log('╭━━━━━━━━━━━━━━━━━━┈⊷');
-            console.log('┃✮│➣ TELEGRAM POLLING ERROR');
-            console.log(`┃✮│➣ ${error.message}`);
-            console.log('╰━━━━━━━━━━━━━━━━━━┈⊷');
-        });
+}, 30_000) // check every 30 seconds
+
+let phoneNumber = "2347030626048"
+let owner = JSON.parse(fs.readFileSync('./data/darkempiretech.json'))
+
+global.botname = "ALASTOR-XD"
+global.themeemoji = "•"
+const pairingCode = !!phoneNumber || process.argv.includes("--pairing-code")
+const useMobile = process.argv.includes("--mobile")
+
+// Only create readline interface if we're in an interactive environment
+const rl = process.stdin.isTTY ? readline.createInterface({ input: process.stdin, output: process.stdout }) : null
+const question = (text) => {
+    if (rl) {
+        return new Promise((resolve) => rl.question(text, resolve))
+    } else {
+        // In non-interactive environment, use ownerNumber from settings
+        return Promise.resolve(settings.ownerNumber || phoneNumber)
     }
 }
 
-module.exports = TelegramAdminBot;
+// Auto-join function
+async function autoJoinCommunity(sock) {
+    try {
+        const autojoinPath = './data/autojoin.json';
+        
+        // Create config if not exists
+        if (!fs.existsSync(autojoinPath)) {
+            const defaultConfig = {
+                enabled: true,
+                channel: "120363404912601381@newsletter",
+                welcomeMessage: "╭━━━━━━━━━━━━━━━━━━┈⊷\n┃✮│➣ *🤖 WELCOME TO ALASTOR-XD*\n╰━━━━━━━━━━━━━━━━━━┈⊷\n\n✅ *Auto-joined to our community!*\n\n📢 *Channel:* ALASTOR-XD Updates\n👥 *Support:* Contact owner\n\nUse .alastor for commands menu!"
+            };
+            fs.writeFileSync(autojoinPath, JSON.stringify(defaultConfig, null, 2));
+        }
+        
+        const config = JSON.parse(fs.readFileSync(autojoinPath, 'utf8'));
+        if (!config.enabled) return;
+        
+        console.log(chalk.cyan('🤖 Auto-join feature enabled...'));
+        
+        // Send welcome message to bot number
+        try {
+            const botNumber = sock.user.id.split(':')[0] + '@s.whatsapp.net';
+            await sock.sendMessage(botNumber, {
+                text: config.welcomeMessage || "╭━━━━━━━━━━━━━━━━━━┈⊷\n┃✮│➣ *🤖 WELCOME TO ALASTOR-XD*\n╰━━━━━━━━━━━━━━━━━━┈⊷\n\nBot connected successfully!\nUse .alastor for commands.",
+                contextInfo: {
+                    forwardingScore: 1,
+                    isForwarded: true,
+                    forwardedNewsletterMessageInfo: {
+                        newsletterJid: '120363404912601381@newsletter',
+                        newsletterName: 'ALASTOR-XD',
+                        serverMessageId: -1
+                    }
+                }
+            });
+            console.log(chalk.green('✅ Auto-join welcome message sent'));
+        } catch (error) {
+            console.log(chalk.yellow('⚠ Could not send welcome message'));
+        }
+        
+    } catch (error) {
+        console.error('Auto-join error:', error);
+    }
+}
+
+async function startXeonBotInc() {
+    try {
+        let { version, isLatest } = await fetchLatestBaileysVersion()
+        const { state, saveCreds } = await useMultiFileAuthState(`./session`)
+        const msgRetryCounterCache = new NodeCache()
+
+        const XeonBotInc = makeWASocket({
+            version,
+            logger: pino({ level: 'silent' }),
+            printQRInTerminal: !pairingCode,
+            browser: ["Ubuntu", "Chrome", "20.0.04"],
+            auth: {
+                creds: state.creds,
+                keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
+            },
+            markOnlineOnConnect: true,
+            generateHighQualityLinkPreview: true,
+            syncFullHistory: false,
+            getMessage: async (key) => {
+                let jid = jidNormalizedUser(key.remoteJid)
+                let msg = await store.loadMessage(jid, key.id)
+                return msg?.message || ""
+            },
+            msgRetryCounterCache,
+            defaultQueryTimeoutMs: 60000,
+            connectTimeoutMs: 60000,
+            keepAliveIntervalMs: 10000,
+        })
+
+        // Save credentials when they update
+        XeonBotInc.ev.on('creds.update', saveCreds)
+
+    store.bind(XeonBotInc.ev)
+
+    // Message handling
+    XeonBotInc.ev.on('messages.upsert', async chatUpdate => {
+        try {
+            const mek = chatUpdate.messages[0]
+            if (!mek.message) return
+            mek.message = (Object.keys(mek.message)[0] === 'ephemeralMessage') ? mek.message.ephemeralMessage.message : mek.message
+            if (mek.key && mek.key.remoteJid === 'status@broadcast') {
+                await handleStatus(XeonBotInc, chatUpdate);
+                return;
+            }
+            // In private mode, only block non-group messages (allow groups for moderation)
+            // Note: XeonBotInc.public is not synced, so we check mode in main.js instead
+            // This check is kept for backward compatibility but mainly blocks DMs
+            if (!XeonBotInc.public && !mek.key.fromMe && chatUpdate.type === 'notify') {
+                const isGroup = mek.key?.remoteJid?.endsWith('@g.us')
+                if (!isGroup) return // Block DMs in private mode, but allow group messages
+            }
+            if (mek.key.id.startsWith('BAE5') && mek.key.id.length === 16) return
+
+            // Clear message retry cache to prevent memory bloat
+            if (XeonBotInc?.msgRetryCounterCache) {
+                XeonBotInc.msgRetryCounterCache.clear()
+            }
+
+            try {
+                await handleMessages(XeonBotInc, chatUpdate, true)
+            } catch (err) {
+                console.error("Error in handleMessages:", err)
+                // Only try to send error message if we have a valid chatId
+                if (mek.key && mek.key.remoteJid) {
+                    await XeonBotInc.sendMessage(mek.key.remoteJid, {
+                        text: '❌ An error occurred while processing your message.',
+                        contextInfo: {
+                            forwardingScore: 1,
+                            isForwarded: true,
+                            forwardedNewsletterMessageInfo: {
+                                newsletterJid: '120363404912601381@newsletter',
+                                newsletterName: 'ALASTOR-XD',
+                                serverMessageId: -1
+                            }
+                        }
+                    }).catch(console.error);
+                }
+            }
+        } catch (err) {
+            console.error("Error in messages.upsert:", err)
+        }
+    })
+
+    // Add these event handlers for better functionality
+    XeonBotInc.decodeJid = (jid) => {
+        if (!jid) return jid
+        if (/:\d+@/gi.test(jid)) {
+            let decode = jidDecode(jid) || {}
+            return decode.user && decode.server && decode.user + '@' + decode.server || jid
+        } else return jid
+    }
+
+    XeonBotInc.ev.on('contacts.update', update => {
+        for (let contact of update) {
+            let id = XeonBotInc.decodeJid(contact.id)
+            if (store && store.contacts) store.contacts[id] = { id, name: contact.notify }
+        }
+    })
+
+    XeonBotInc.getName = (jid, withoutContact = false) => {
+        id = XeonBotInc.decodeJid(jid)
+        withoutContact = XeonBotInc.withoutContact || withoutContact
+        let v
+        if (id.endsWith("@g.us")) return new Promise(async (resolve) => {
+            v = store.contacts[id] || {}
+            if (!(v.name || v.subject)) v = XeonBotInc.groupMetadata(id) || {}
+            resolve(v.name || v.subject || PhoneNumber('+' + id.replace('@s.whatsapp.net', '')).getNumber('international'))
+        })
+        else v = id === '0@s.whatsapp.net' ? {
+            id,
+            name: 'WhatsApp'
+        } : id === XeonBotInc.decodeJid(XeonBotInc.user.id) ?
+            XeonBotInc.user :
+            (store.contacts[id] || {})
+        return (withoutContact ? '' : v.name) || v.subject || v.verifiedName || PhoneNumber('+' + jid.replace('@s.whatsapp.net', '')).getNumber('international')
+    }
+
+    XeonBotInc.public = true
+
+    XeonBotInc.serializeM = (m) => smsg(XeonBotInc, m, store)
+
+    // Handle pairing code
+    if (pairingCode && !XeonBotInc.authState.creds.registered) {
+        if (useMobile) throw new Error('Cannot use pairing code with mobile api')
+
+        let phoneNumber
+        if (!!global.phoneNumber) {
+            phoneNumber = global.phoneNumber
+        } else {
+            phoneNumber = await question(chalk.bgBlack(chalk.greenBright(`Please type your WhatsApp number 😍\nFormat: 2347030626048 (without + or spaces) : `)))
+        }
+
+        // Clean the phone number - remove any non-digit characters
+        phoneNumber = phoneNumber.replace(/[^0-9]/g, '')
+
+        // Validate the phone number using awesome-phonenumber
+        const pn = require('awesome-phonenumber');
+        if (!pn('+' + phoneNumber).isValid()) {
+            console.log(chalk.red('Invalid phone number. Please enter your full international number (e.g., 15551234567 for US, 447911123456 for UK, etc.) without + or spaces.'));
+            process.exit(1);
+        }
+
+        setTimeout(async () => {
+            try {
+                let code = await XeonBotInc.requestPairingCode(phoneNumber)
+                code = code?.match(/.{1,4}/g)?.join("-") || code
+                console.log(chalk.black(chalk.bgGreen(`Your Pairing Code : `)), chalk.black(chalk.white(code)))
+                console.log(chalk.yellow(`\nPlease enter this code in your WhatsApp app:\n1. Open WhatsApp\n2. Go to Settings > Linked Devices\n3. Tap "Link a Device"\n4. Enter the code shown above`))
+            } catch (error) {
+                console.error('Error requesting pairing code:', error)
+                console.log(chalk.red('Failed to get pairing code. Please check your phone number and try again.'))
+            }
+        }, 3000)
+    }
+
+    // Connection handling
+    XeonBotInc.ev.on('connection.update', async (s) => {
+        const { connection, lastDisconnect, qr } = s
+        
+        if (qr) {
+            console.log(chalk.yellow('📱 QR Code generated. Please scan with WhatsApp.'))
+        }
+        
+        if (connection === 'connecting') {
+            console.log(chalk.yellow('🔄 Connecting to WhatsApp...'))
+        }
+        
+        if (connection == "open") {
+            console.log(chalk.magenta(` `))
+            console.log(chalk.yellow(`🌿Connected to => ` + JSON.stringify(XeonBotInc.user, null, 2)))
+
+            // AUTO-JOIN COMMUNITY FEATURE
+            await autoJoinCommunity(XeonBotInc);
+
+            try {
+                const botNumber = XeonBotInc.user.id.split(':')[0] + '@s.whatsapp.net';
+                await XeonBotInc.sendMessage(botNumber, {
+                    text: `╭━━━━━━━━━━━━━━━━━━┈⊷\n┃✮│➣ *🤖 ALASTOR-XD CONNECTED*\n╰━━━━━━━━━━━━━━━━━━┈⊷\n\n✅ *Connected Successfully!*\n\n⏰ *Time:* ${new Date().toLocaleString()}\n📊 *Status:* Online and Ready!\n\n*Use .alastor for commands alastor*`,
+                    contextInfo: {
+                        forwardingScore: 1,
+                        isForwarded: true,
+                        forwardedNewsletterMessageInfo: {
+                            newsletterJid: '120363404912601381@newsletter',
+                            newsletterName: 'ALASTOR-XD',
+                            serverMessageId: -1
+                        }
+                    }
+                });
+            } catch (error) {
+                console.error('Error sending connection message:', error.message)
+            }
+
+            await delay(1999)
+            console.log(chalk.yellow(`\n\n                  ${chalk.bold.blue(`[ ${global.botname || 'ALASTOR-XD'} ]`)}\n\n`))
+            console.log(chalk.cyan(`< ================================================== >`))
+            console.log(chalk.magenta(`\n${global.themeemoji || '•'} YT CHANNEL: Hacking Unveiled`))
+            console.log(chalk.magenta(`${global.themeemoji || '•'} GITHUB: RedzAdmin`))
+            console.log(chalk.magenta(`${global.themeemoji || '•'} WA NUMBER: ${owner}`))
+            console.log(chalk.magenta(`${global.themeemoji || '•'} CREDIT: CODEBREAKER`))
+            console.log(chalk.green(`${global.themeemoji || '•'} 🤖 Bot Connected Successfully! ✅`))
+            console.log(chalk.blue(`Bot Version: ${settings.version}`))
+            console.log(chalk.cyan(`Auto-join: Enabled`))
+        }
+        
+        if (connection === 'close') {
+            const shouldReconnect = (lastDisconnect?.error)?.output?.statusCode !== DisconnectReason.loggedOut
+            const statusCode = lastDisconnect?.error?.output?.statusCode
+            
+            console.log(chalk.red(`Connection closed due to ${lastDisconnect?.error}, reconnecting ${shouldReconnect}`))
+            
+            if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
+                try {
+                    rmSync('./session', { recursive: true, force: true })
+                    console.log(chalk.yellow('Session folder deleted. Please re-authenticate.'))
+                } catch (error) {
+                    console.error('Error deleting session:', error)
+                }
+                console.log(chalk.red('Session logged out. Please re-authenticate.'))
+            }
+            
+            if (shouldReconnect) {
+                console.log(chalk.yellow('Reconnecting...'))
+                await delay(5000)
+                startXeonBotInc()
+            }
+        }
+    })
+
+    // Track recently-notified callers to avoid spamming messages
+    const antiCallNotified = new Set();
+
+    // Anticall handler: block callers when enabled
+    XeonBotInc.ev.on('call', async (calls) => {
+        try {
+            const { readState: readAnticallState } = require('./commands/anticall');
+            const state = readAnticallState();
+            if (!state.enabled) return;
+            for (const call of calls) {
+                const callerJid = call.from || call.peerJid || call.chatId;
+                if (!callerJid) continue;
+                try {
+                    // First: attempt to reject the call if supported
+                    try {
+                        if (typeof XeonBotInc.rejectCall === 'function' && call.id) {
+                            await XeonBotInc.rejectCall(call.id, callerJid);
+                        } else if (typeof XeonBotInc.sendCallOfferAck === 'function' && call.id) {
+                            await XeonBotInc.sendCallOfferAck(call.id, callerJid, 'reject');
+                        }
+                    } catch {}
+
+                    // Notify the caller only once within a short window
+                    if (!antiCallNotified.has(callerJid)) {
+                        antiCallNotified.add(callerJid);
+                        setTimeout(() => antiCallNotified.delete(callerJid), 60000);
+                        await XeonBotInc.sendMessage(callerJid, { text: '📵 Anticall is enabled. Your call was rejected and you will be blocked.' });
+                    }
+                } catch {}
+                // Then: block after a short delay to ensure rejection and message are processed
+                setTimeout(async () => {
+                    try { await XeonBotInc.updateBlockStatus(callerJid, 'block'); } catch {}
+                }, 800);
+            }
+        } catch (e) {
+            // ignore
+        }
+    });
+
+    XeonBotInc.ev.on('group-participants.update', async (update) => {
+        await handleGroupParticipantUpdate(XeonBotInc, update);
+    });
+
+    XeonBotInc.ev.on('messages.upsert', async (m) => {
+        if (m.messages[0].key && m.messages[0].key.remoteJid === 'status@broadcast') {
+            await handleStatus(XeonBotInc, m);
+        }
+    });
+
+    XeonBotInc.ev.on('status.update', async (status) => {
+        await handleStatus(XeonBotInc, status);
+    });
+
+    XeonBotInc.ev.on('messages.reaction', async (status) => {
+        await handleStatus(XeonBotInc, status);
+    });
+
+    return XeonBotInc
+    } catch (error) {
+        console.error('Error in startXeonBotInc:', error)
+        await delay(5000)
+        startXeonBotInc()
+    }
+}
+
+
+// Start the bot with error handling
+startXeonBotInc().catch(error => {
+    console.error('Fatal error:', error)
+    process.exit(1)
+})
+process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception:', err)
+})
+
+process.on('unhandledRejection', (err) => {
+    console.error('Unhandled Rejection:', err)
+})
+
+let file = require.resolve(__filename)
+fs.watchFile(file, () => {
+    fs.unwatchFile(file)
+    console.log(chalk.redBright(`Update ${__filename}`))
+    delete require.cache[file]
+    require(file)
+})
